@@ -33,6 +33,12 @@ android {
     buildFeatures {
         compose = true
     }
+    packaging {
+        jniLibs {
+            // FFmpeg-Kit 原生库体积较大，用旧打包方式更稳妥
+            useLegacyPackaging = true
+        }
+    }
 }
 
 dependencies {
@@ -50,6 +56,9 @@ dependencies {
     implementation(libs.androidx.navigation.compose)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.androidx.documentfile)
+    implementation(libs.ffmpeg.kit.full)
+    // ffmpeg-kit 运行时必需；maintained 包有时未传递此依赖
+    implementation(libs.smart.exception.java)
     implementation(libs.okhttp)
     implementation(libs.gson)
     implementation(libs.coil.compose)

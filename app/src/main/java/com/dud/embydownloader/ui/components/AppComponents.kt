@@ -25,6 +25,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -119,6 +120,19 @@ fun PosterImage(
     height: Dp = 96.dp
 ) {
     val shape = RoundedCornerShape(12.dp)
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val wPx = with(density) { width.roundToPx().coerceAtLeast(1) }
+    val hPx = with(density) { height.roundToPx().coerceAtLeast(1) }
+    val request = remember(model, wPx, hPx) {
+        if (model == null) null
+        else coil.request.ImageRequest.Builder(context)
+            .data(model)
+            .size(wPx, hPx)
+            .crossfade(false)
+            .allowHardware(true)
+            .build()
+    }
     Box(
         modifier = modifier
             .size(width, height)
@@ -126,14 +140,16 @@ fun PosterImage(
             .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center
     ) {
-        AsyncImage(
-            model = model,
-            contentDescription = contentDescription,
-            modifier = Modifier
-                .matchParentSize()
-                .clip(shape),
-            contentScale = ContentScale.Crop
-        )
+        if (request != null) {
+            AsyncImage(
+                model = request,
+                contentDescription = contentDescription,
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(shape),
+                contentScale = ContentScale.Crop
+            )
+        }
     }
 }
 

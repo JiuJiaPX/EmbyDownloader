@@ -62,7 +62,7 @@ fun AppNavHost(navController: NavHostController) {
         composable(Routes.HOME) {
             HomeScreen(
                 onOpenItem = { item ->
-                    val encoded = JsonNav.encode(gson.toJson(item))
+                    val encoded = JsonNav.encode(gson.toJson(item.forNavigation()))
                     navController.navigate(Routes.episode(encoded))
                 },
                 onOpenTransfer = { navController.navigate(Routes.TRANSFER) },

@@ -168,16 +168,27 @@ object MediaStorePublisher {
     }
 
     fun finalizePart(context: Context, partUri: Uri, finalDisplayName: String) {
+        // MediaStore 下载项必须用 ContentValues 改名；
+        // DocumentFile.fromSingleUri 对 media URI 也能拿到对象，但 renameTo 会抛 UnsupportedOperationException。
+        if (isMediaStoreUri(partUri)) {
+            finalizeViaMediaStore(context, partUri, finalDisplayName)
+            return
+        }
+
         val doc = DocumentFile.fromSingleUri(context, partUri)
         if (doc != null && doc.exists()) {
             if (doc.name == finalDisplayName) return
-            // 目标已存在则先删，避免 rename 失败
-            doc.parentFile?.findFile(finalDisplayName)?.delete()
-            if (!doc.renameTo(finalDisplayName)) {
-                throw IllegalStateException("无法完成文件命名")
+            try {
+                doc.parentFile?.findFile(finalDisplayName)?.delete()
+                if (doc.renameTo(finalDisplayName)) return
+            } catch (_: UnsupportedOperationException) {
+                // 个别 provider 不支持 DocumentFile 重命名，回退 MediaStore/ContentResolver
             }
-            return
         }
+        finalizeViaMediaStore(context, partUri, finalDisplayName)
+    }
+
+    private fun finalizeViaMediaStore(context: Context, partUri: Uri, finalDisplayName: String) {
         val values = ContentValues().apply {
             put(MediaStore.Downloads.DISPLAY_NAME, finalDisplayName)
             put(MediaStore.Downloads.MIME_TYPE, guessMimeType(finalDisplayName))
@@ -185,11 +196,51 @@ object MediaStorePublisher {
         }
         val updated = context.contentResolver.update(partUri, values, null, null)
         if (updated <= 0) {
-            throw IllegalStateException("无法完成文件命名")
+            // 部分机型 DISPLAY_NAME 冲突时 update=0，先删同名再试
+            deleteConflictingMediaStoreDownload(context, partUri, finalDisplayName)
+            val retry = context.contentResolver.update(partUri, values, null, null)
+            if (retry <= 0) {
+                throw IllegalStateException("无法完成文件命名")
+            }
         }
     }
 
+    private fun deleteConflictingMediaStoreDownload(
+        context: Context,
+        keepUri: Uri,
+        finalDisplayName: String
+    ) {
+        runCatching {
+            val collection = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+            context.contentResolver.query(
+                collection,
+                arrayOf(MediaStore.Downloads._ID),
+                "${MediaStore.Downloads.DISPLAY_NAME}=?",
+                arrayOf(finalDisplayName),
+                null
+            )?.use { cursor ->
+                val idIdx = cursor.getColumnIndex(MediaStore.Downloads._ID)
+                while (cursor.moveToNext() && idIdx >= 0) {
+                    val id = cursor.getLong(idIdx)
+                    val conflict = Uri.withAppendedPath(collection, id.toString())
+                    if (conflict != keepUri) {
+                        runCatching { context.contentResolver.delete(conflict, null, null) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isMediaStoreUri(uri: Uri): Boolean {
+        val auth = uri.authority ?: return false
+        return auth == "media" || auth.startsWith("media.")
+    }
+
     fun delete(context: Context, uri: Uri) {
+        if (isMediaStoreUri(uri)) {
+            runCatching { context.contentResolver.delete(uri, null, null) }
+            return
+        }
         val doc = DocumentFile.fromSingleUri(context, uri)
         if (doc != null) {
             runCatching { doc.delete() }

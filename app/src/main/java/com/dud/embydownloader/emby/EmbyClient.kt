@@ -59,7 +59,7 @@ class EmbyClient(
         }
     }
 
-    fun search(term: String, mediaType: SearchMediaType, limit: Int = 50): List<BaseItemDto> {
+        fun search(term: String, mediaType: SearchMediaType, limit: Int = 50): List<BaseItemDto> {
         requireNotNull(accessToken) { "未登录" }
         requireNotNull(userId) { "未登录" }
 
@@ -67,7 +67,9 @@ class EmbyClient(
             append("SearchTerm=${encode(term)}")
             append("&IncludeItemTypes=${encode(mediaType.includeItemTypes)}")
             append("&Recursive=true")
-            append("&Fields=${encode(DETAIL_FIELDS)}")
+            // 搜索列表不需要 MediaSources / Overview 等重量级字段
+            append("&Fields=${encode(SEARCH_FIELDS)}")
+            append("&EnableImageTypes=Primary")
             append("&Limit=$limit")
             append("&UserId=${encode(userId)}")
         }
@@ -196,63 +198,30 @@ class EmbyClient(
         return item.copy(MediaSources = mergedSources)
     }
 
-    fun buildRemuxStreamUrl(itemId: String, selection: StreamTrackSelection): String {
-        val container = selection.outputContainer.ifBlank { "mkv" }
-        return buildString {
-            append("$baseUrl/Videos/$itemId/stream.$container?")
-            append("MediaSourceId=${encode(selection.mediaSourceId)}")
-            append("&VideoStreamIndex=${selection.videoStreamIndex}")
-            append("&AudioStreamIndex=${selection.audioStreamIndex}")
-            selection.subtitleStreamIndex?.let {
-                append("&SubtitleStreamIndex=$it")
-                append("&SubtitleMethod=Embed")
-                append("&SubtitleCodec=copy")
-            }
-            selection.playSessionId?.takeIf { it.isNotBlank() }?.let {
-                append("&PlaySessionId=${encode(it)}")
-            }
-            append("&DeviceId=${encode(deviceId)}")
-            append("&Static=false")
-            append("&VideoCodec=copy")
-            append("&AudioCodec=copy")
-            append("&EnableAutoStreamCopy=true")
-            append("&CopyTimestamps=true")
-        }
-    }
-
     fun downloadItem(
         item: BaseItemDto,
         existingBytes: Long,
         openOutput: (append: Boolean) -> OutputStream,
         control: DownloadControl? = null,
-        onProgress: ((downloadedBytes: Long, totalBytes: Long?) -> Unit)? = null,
-        trackSelection: StreamTrackSelection? = null
+        onProgress: ((downloadedBytes: Long, totalBytes: Long?) -> Unit)? = null
     ): Long {
         requireNotNull(accessToken) { "未登录" }
         val itemId = item.Id ?: throw EmbyApiException("资源缺少 ID，无法下载")
         control?.check()
 
-        val remux = trackSelection != null
-        // remux 流一般不支持可靠 Range；从 0 重新拉（.part 会截断重写）
-        val startBytes = if (remux) 0L else existingBytes.coerceAtLeast(0L)
-        val knownSize = if (remux) null else item.MediaSources?.firstOrNull()?.Size?.takeIf { it > 0 }
+        val startBytes = existingBytes.coerceAtLeast(0L)
+        val knownSize = item.MediaSources?.firstOrNull()?.Size?.takeIf { it > 0 }
         if (knownSize != null && startBytes >= knownSize) {
             onProgress?.invoke(startBytes, knownSize)
             return startBytes
         }
 
-        val url = if (trackSelection != null) {
-            buildRemuxStreamUrl(itemId, trackSelection)
-        } else {
-            "$baseUrl/Items/$itemId/Download"
-        }
-
         val requestBuilder = Request.Builder()
-            .url(url)
+            .url("$baseUrl/Items/$itemId/Download")
             .get()
             .header("X-Emby-Token", accessToken)
             .header("X-Emby-Authorization", authorizationHeader(accessToken))
-        if (!remux && startBytes > 0L) {
+        if (startBytes > 0L) {
             requestBuilder.header("Range", "bytes=$startBytes-")
         }
 
@@ -272,8 +241,8 @@ class EmbyClient(
                     throw EmbyApiException("下载失败（HTTP $status）")
                 }
 
-                val append = !remux && status == 206 && startBytes > 0L
-                val totalFromItem = if (remux) null else item.MediaSources?.firstOrNull()?.Size?.takeIf { it > 0 }
+                val append = status == 206 && startBytes > 0L
+                val totalFromItem = item.MediaSources?.firstOrNull()?.Size?.takeIf { it > 0 }
                 val contentLength = response.header("Content-Length")?.toLongOrNull()?.takeIf { it > 0 }
                 val contentRange = response.header("Content-Range")
                 val totalBytes = parseContentRangeTotal(contentRange)
@@ -385,6 +354,10 @@ class EmbyClient(
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        private const val SEARCH_FIELDS =
+            "ProductionYear,Artists,Album,SeriesName,SeasonName,IndexNumber,ParentIndexNumber," +
+                "Container,ImageTags,SeriesId,SeriesPrimaryImageTag,AlbumId,AlbumPrimaryImageTag,ParentId"
 
         private const val DETAIL_FIELDS =
             "Overview,Path,MediaSources,CanDownload,Container,ProductionYear,Artists,Album,RunTimeTicks," +

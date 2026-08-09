@@ -132,10 +132,10 @@ class DownloadForegroundService : Service() {
             runningOrPaused.size > 1 -> "正在下载 ${runningOrPaused.size} 项"
             runningOrPaused.size == 1 -> {
                 val item = runningOrPaused.first()
-                if (item.phase == DownloadPhase.SAVING_TO_DESTINATION) {
-                    "正在保存 · ${item.displayName}"
-                } else {
-                    item.displayName
+                when (item.phase) {
+                    DownloadPhase.SAVING_TO_DESTINATION -> "正在保存 · ${item.displayName}"
+                    DownloadPhase.REMUXING -> "正在混流 · ${item.displayName}"
+                    DownloadPhase.DOWNLOADING -> item.displayName
                 }
             }
             else -> getString(R.string.download_notification_title)
@@ -144,7 +144,11 @@ class DownloadForegroundService : Service() {
             runningOrPaused.isEmpty() && queuedCount > 0 -> "排队中 $queuedCount 项"
             runningOrPaused.size > 1 -> {
                 val lines = runningOrPaused.joinToString(" · ") {
-                    val tag = if (it.phase == DownloadPhase.SAVING_TO_DESTINATION) "保存" else "${itemPercent(it)}%"
+                    val tag = when (it.phase) {
+                        DownloadPhase.SAVING_TO_DESTINATION -> "保存"
+                        DownloadPhase.REMUXING -> "混流"
+                        DownloadPhase.DOWNLOADING -> "${itemPercent(it)}%"
+                    }
                     "${shortName(it.displayName)} $tag"
                 }
                 if (queuedCount > 0) "$lines · 排队 $queuedCount" else lines
@@ -244,6 +248,7 @@ class DownloadForegroundService : Service() {
             TransferItemState.PAUSED -> "已暂停 · ${item.displayName}"
             TransferItemState.RUNNING -> when (item.phase) {
                 DownloadPhase.SAVING_TO_DESTINATION -> "正在保存 · ${item.displayName}"
+                DownloadPhase.REMUXING -> "正在混流 · ${item.displayName}"
                 DownloadPhase.DOWNLOADING -> item.displayName
             }
             else -> item.displayName
@@ -340,16 +345,23 @@ class DownloadForegroundService : Service() {
     }
 
     private fun itemDetailLine(item: TransferItem): String = buildString {
-        if (item.phase == DownloadPhase.SAVING_TO_DESTINATION &&
-            item.state == TransferItemState.RUNNING
-        ) {
-            append("正在写入公共下载目录")
-            if (item.totalBytes > 0) {
-                append(" · ")
-                append(itemPercent(item))
-                append('%')
+        if (item.state == TransferItemState.RUNNING) {
+            when (item.phase) {
+                DownloadPhase.SAVING_TO_DESTINATION -> {
+                    append("正在写入公共下载目录")
+                    if (item.totalBytes > 0) {
+                        append(" · ")
+                        append(itemPercent(item))
+                        append('%')
+                    }
+                    return@buildString
+                }
+                DownloadPhase.REMUXING -> {
+                    append(item.error.ifBlank { "正在本地混流所选轨道" })
+                    return@buildString
+                }
+                DownloadPhase.DOWNLOADING -> Unit
             }
-            return@buildString
         }
         append(formatBytes(item.downloadedBytes))
         if (item.totalBytes > 0) {

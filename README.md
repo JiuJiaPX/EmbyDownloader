@@ -102,7 +102,9 @@ git checkout android
 2. 首页搜索影片或音乐，点进结果列表
 3. 勾选要下载的内容，加入传输队列  
    - 若开启「选择轨道下载」且源为 MKV，会先弹出轨选择对话框
-4. 在「传输」页查看进度，可暂停 / 继续 / 取消 / 重试
+4. 在「传输」页查看进度，可暂停 / 继续 / 取消 / 重试  
+   - 选轨模式：先下载完整文件，再本机混流为设置中的格式（默认 MKV，可选 MP4），成功后删除源文件以减小占用
+     （传输流量仍按源文件完整大小计算）
 5. 在「设置」中可修改：主题、下载目录、是否轨道下载、退出登录
 
 ---
@@ -114,7 +116,7 @@ git checkout android
 | 默认 | `Download/EmbyDownload/`；剧集为 `Download/EmbyDownload/{剧集名}/` |
 | 自定义 | 设置 → 下载位置 → 系统文件夹选择器，选中后具备持久读写权限 |
 
-下载中可见 `*.part` 临时文件，完成后改名为最终文件名。
+下载中可见 `*.part` 临时文件，完成后改名为最终文件名。选轨下载混流期间会短暂保留完整源文件，混流成功后再删除。
 
 ---
 
@@ -124,6 +126,7 @@ git checkout android
 - Navigation Compose、ViewModel、DataStore
 - OkHttp、Gson、Coil
 - MediaStore / SAF（DocumentFile）落盘
+- FFmpeg-Kit（本机选轨混流为 MP4）
 - 前台 Service + 通知栏进度
 
 ---

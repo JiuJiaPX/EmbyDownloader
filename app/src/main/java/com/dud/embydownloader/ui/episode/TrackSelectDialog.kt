@@ -40,6 +40,7 @@ data class TrackPickerState(
     val videoTracks: List<MediaStreamInfo>,
     val audioTracks: List<MediaStreamInfo>,
     val subtitleTracks: List<MediaStreamInfo>,
+    val outputContainer: String = "mkv",
     val remainingCount: Int = 0,
     val loading: Boolean = false,
     val error: String? = null
@@ -118,7 +119,12 @@ fun MkvTrackSelectDialog(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = "将由服务器混流为单一 MKV（仅含所选轨道），不会下载整盘多余轨。",
+                    text = when (state.outputContainer.lowercase()) {
+                        "mp4" ->
+                            "将先下载完整文件，再在本地混流成 MP4（仅保留所选轨道）。软字幕会尽量嵌入，失败可能丢失。"
+                        else ->
+                            "将先下载完整文件，再在本地混流成 MKV（仅保留所选轨道，以减小占用）。软字幕会尽量完整保留。"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(top = 4.dp, bottom = 8.dp)
@@ -194,7 +200,7 @@ fun MkvTrackSelectDialog(
                             videoStreamIndex = v,
                             audioStreamIndex = a,
                             subtitleStreamIndex = subtitleIndex,
-                            outputContainer = "mkv"
+                            outputContainer = state.outputContainer
                         ),
                         applyToRemaining
                     )

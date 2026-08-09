@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -20,6 +23,7 @@ import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -33,13 +37,16 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.dud.embydownloader.data.AppSession
+import com.dud.embydownloader.data.RemuxOutputFormat
 import com.dud.embydownloader.data.ThemeMode
 import com.dud.embydownloader.ui.components.AppCard
 import com.dud.embydownloader.ui.components.AppTopBar
@@ -54,6 +61,8 @@ fun SettingsScreen(
 ) {
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val trackSelectEnabled by viewModel.trackSelectDownloadEnabled.collectAsStateWithLifecycle()
+    val remuxFormat by viewModel.remuxOutputFormat.collectAsStateWithLifecycle()
+    val showTrafficHint by viewModel.showTrackSelectTrafficHint.collectAsStateWithLifecycle()
     val downloadLocationLabel by viewModel.downloadLocationLabel.collectAsStateWithLifecycle()
     val downloadTreeUri by viewModel.downloadTreeUri.collectAsStateWithLifecycle()
     val followSystem = themeMode == ThemeMode.SYSTEM
@@ -63,6 +72,29 @@ fun SettingsScreen(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         viewModel.onDownloadDirectoryPicked(uri)
+    }
+
+    if (showTrafficHint) {
+        AlertDialog(
+            onDismissRequest = viewModel::dismissTrackSelectTrafficHint,
+            title = { Text("启用选择轨道下载？") },
+            text = {
+                Text(
+                    "该功能仅用于降低本地存储压力。" +
+                        "传输仍会按源文件完整大小消耗流量，下载完成后再于本机混流所选轨道。"
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = viewModel::confirmEnableTrackSelectDownload) {
+                    Text("仍要开启")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = viewModel::dismissTrackSelectTrafficHint) {
+                    Text("取消")
+                }
+            }
+        )
     }
 
     Scaffold(
@@ -79,7 +111,9 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp)
         ) {
             SectionLabel("外观")
             AppCard(modifier = Modifier.fillMaxWidth()) {
@@ -175,7 +209,7 @@ fun SettingsScreen(
                     ListItem(
                         headlineContent = { Text("选择轨道下载") },
                         supportingContent = {
-                            Text("开启后，MKV 可分别选择视频/音轨/字幕再混流下载")
+                            Text("先下完整文件，再本地混流所选轨道以减小占用")
                         },
                         leadingContent = {
                             Icon(Icons.Default.Tune, contentDescription = null)
@@ -183,11 +217,44 @@ fun SettingsScreen(
                         trailingContent = {
                             Switch(
                                 checked = trackSelectEnabled,
-                                onCheckedChange = viewModel::setTrackSelectDownloadEnabled
+                                onCheckedChange = viewModel::onTrackSelectDownloadToggle
                             )
                         },
                         colors = listColors
                     )
+                    AnimatedVisibility(visible = trackSelectEnabled) {
+                        Column {
+                            HorizontalDivider(
+                                color = MaterialTheme.colorScheme.outline.copy(alpha = 0.2f)
+                            )
+                            Text(
+                                text = "下载的格式",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                            )
+                            RemuxOutputFormat.entries.forEach { format ->
+                                ListItem(
+                                    headlineContent = { Text(format.label) },
+                                    supportingContent = { Text(format.hint) },
+                                    trailingContent = {
+                                        RadioButton(
+                                            selected = remuxFormat == format,
+                                            onClick = { viewModel.setRemuxOutputFormat(format) }
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .selectable(
+                                            selected = remuxFormat == format,
+                                            onClick = { viewModel.setRemuxOutputFormat(format) },
+                                            role = Role.RadioButton
+                                        ),
+                                    colors = listColors
+                                )
+                            }
+                        }
+                    }
                 }
             }
 

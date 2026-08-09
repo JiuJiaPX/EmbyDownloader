@@ -12,6 +12,7 @@ import com.dud.embydownloader.emby.EmbyApiException
 import com.dud.embydownloader.emby.model.BaseItemDto
 import com.dud.embydownloader.emby.model.DownloadPhase
 import com.dud.embydownloader.emby.model.StreamTrackSelection
+import com.dud.embydownloader.util.AppLog
 import com.google.gson.Gson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -79,8 +80,7 @@ class TransferRepository(
             val transfer = TransferItem(
                 embyItem = item,
                 fileName = fileName,
-                // remux 体积未知，不要用原盘 Size 误导进度
-                totalBytes = if (selection != null) -1L else (item.MediaSources?.firstOrNull()?.Size ?: -1L),
+                totalBytes = item.MediaSources?.firstOrNull()?.Size ?: -1L,
                 trackSelection = selection,
                 control = control
             )
@@ -228,12 +228,7 @@ class TransferRepository(
         val trackSelection = record.trackSelectionJson?.let { raw ->
             runCatching { gson.fromJson(raw, StreamTrackSelection::class.java) }.getOrNull()
         }
-        if (trackSelection != null) {
-            // remux 不支持可靠断点，丢弃半成品从头拉
-            MediaStorePublisher.delete(appContext, partUri)
-            partUri = null
-            downloaded = 0L
-        } else if (!partUri.isNullOrBlank()) {
+        if (!partUri.isNullOrBlank()) {
             val uri = Uri.parse(partUri)
             if (!MediaStorePublisher.exists(appContext, uri)) {
                 partUri = null
@@ -250,7 +245,7 @@ class TransferRepository(
             fileName = record.fileName,
             state = TransferItemState.QUEUED,
             downloadedBytes = downloaded,
-            totalBytes = if (trackSelection != null) -1L else record.totalBytes,
+            totalBytes = record.totalBytes,
             partContentUri = partUri,
             trackSelection = trackSelection,
             control = control
@@ -308,23 +303,28 @@ class TransferRepository(
                 ) {
                     markCompletedLocally(itemId)
                 }
-            } catch (_: DownloadPausedException) {
-                val current = _items.value.find { it.id == itemId }
-                if (current?.state == TransferItemState.PAUSED ||
-                    current?.state == TransferItemState.RUNNING
-                ) {
-                    syncDownloadedFromPart(itemId)
-                    updateItem(itemId) {
-                        it.copy(state = TransferItemState.PAUSED, speedBytesPerSec = 0, error = "")
+            } catch (ex: Throwable) {
+                if (ex is kotlinx.coroutines.CancellationException) throw ex
+                if (ex is DownloadPausedException) {
+                    val current = _items.value.find { it.id == itemId }
+                    if (current?.state == TransferItemState.PAUSED ||
+                        current?.state == TransferItemState.RUNNING
+                    ) {
+                        syncDownloadedFromPart(itemId)
+                        updateItem(itemId) {
+                            it.copy(state = TransferItemState.PAUSED, speedBytesPerSec = 0, error = "")
+                        }
+                        persistItem(itemId, force = true)
                     }
-                    persistItem(itemId, force = true)
+                    return@launch
                 }
-            } catch (_: DownloadCancelledException) {
-                cleanupPartial(itemId)
-                updateItem(itemId) {
-                    it.copy(state = TransferItemState.CANCELLED, speedBytesPerSec = 0)
+                if (ex is DownloadCancelledException) {
+                    cleanupPartial(itemId)
+                    updateItem(itemId) {
+                        it.copy(state = TransferItemState.CANCELLED, speedBytesPerSec = 0)
+                    }
+                    return@launch
                 }
-            } catch (ex: Exception) {
                 if (control.isCancelled) {
                     cleanupPartial(itemId)
                     updateItem(itemId) {
@@ -342,8 +342,24 @@ class TransferRepository(
                 } else {
                     val message = when (ex) {
                         is EmbyApiException -> ex.message
-                        else -> ex.message ?: "未知错误"
+                        else -> ex.message ?: ex::class.java.simpleName
                     }
+                    val current = _items.value.find { it.id == itemId }
+                    AppLog.append(
+                        appContext,
+                        "TRANSFER_FAIL",
+                        buildString {
+                            appendLine("itemId=$itemId")
+                            appendLine("fileName=${current?.fileName}")
+                            appendLine("phase=${current?.phase}")
+                            appendLine("trackSelection=${current?.trackSelection}")
+                            appendLine("partContentUri=${current?.partContentUri}")
+                            appendLine("downloadedBytes=${current?.downloadedBytes}")
+                            appendLine("totalBytes=${current?.totalBytes}")
+                            append(AppLog.deviceHeader())
+                        },
+                        ex
+                    )
                     updateItem(itemId) {
                         it.copy(
                             state = TransferItemState.FAILED,
@@ -401,16 +417,40 @@ class TransferRepository(
         val client = AppSession.createClient()
         val subdir = MediaStorePublisher.relativeSubdirFor(item.embyItem)
         val treeUri = settingsRepository.currentDownloadTreeUri()
+        val selection = item.trackSelection
+
+        // 轨道下载：先存完整源文件，再本地混流成最终格式（mkv/mp4）
+        // 源文件名加 .full，避免与最终产物同名冲突（尤其输出也是 mkv 时）
+        val intermediateName = if (selection != null) {
+            val base = client.suggestFileName(item.embyItem, trackSelection = null)
+            val dot = base.lastIndexOf('.')
+            if (dot > 0) {
+                base.substring(0, dot) + ".full" + base.substring(dot)
+            } else {
+                "$base.full"
+            }
+        } else {
+            item.fileName
+        }
+        val finalName = if (selection != null) {
+            client.suggestFileName(item.embyItem, selection)
+        } else {
+            item.fileName
+        }
 
         val partUri = MediaStorePublisher.ensurePartUri(
             context = appContext,
-            finalDisplayName = item.fileName,
+            finalDisplayName = intermediateName,
             relativeSubdir = subdir,
             existingUri = item.partContentUri,
             treeUri = treeUri
         )
-        updateItem(itemId) { it.copy(partContentUri = partUri.toString()) }
-        // 任务真正开始写盘后立即保存账号归属，便于进程被杀后恢复
+        updateItem(itemId) {
+            it.copy(
+                partContentUri = partUri.toString(),
+                fileName = finalName
+            )
+        }
         persistItem(itemId, force = true)
 
         val existing = MediaStorePublisher.length(appContext, partUri)
@@ -445,29 +485,73 @@ class TransferRepository(
 
         val publishedSize = client.downloadItem(
             item = item.embyItem,
-            existingBytes = if (item.trackSelection != null) 0L else existing,
+            existingBytes = existing,
             openOutput = { append ->
                 MediaStorePublisher.openOutputStream(appContext, partUri, append)
             },
             control = control,
             onProgress = { downloaded, total ->
                 emit(downloaded, total, DownloadPhase.DOWNLOADING)
-            },
-            trackSelection = item.trackSelection
+            }
         )
 
+        // 先落成完整源文件名（非 .part）
         updateItem(itemId) { it.copy(phase = DownloadPhase.SAVING_TO_DESTINATION, speedBytesPerSec = 0) }
-        MediaStorePublisher.finalizePart(appContext, partUri, item.fileName)
+        MediaStorePublisher.finalizePart(appContext, partUri, intermediateName)
+
+        var resultSize = publishedSize
+        if (selection != null) {
+            updateItem(itemId) {
+                it.copy(
+                    phase = DownloadPhase.REMUXING,
+                    speedBytesPerSec = 0,
+                    error = "正在本地混流所选轨道…"
+                )
+            }
+            persistItem(itemId, force = true)
+            val sourceUri = partUri
+            val remuxed = LocalRemuxer.remuxSelectedTracks(
+                context = appContext,
+                sourceUri = sourceUri,
+                selection = selection,
+                workId = itemId,
+                control = control,
+                onProgress = { percent ->
+                    updateItem(itemId) {
+                        it.copy(
+                            phase = DownloadPhase.REMUXING,
+                            error = "正在本地混流（$percent%）…"
+                        )
+                    }
+                }
+            )
+            try {
+                LocalRemuxer.publishRemuxedFile(
+                    context = appContext,
+                    remuxedFile = remuxed,
+                    finalDisplayName = finalName,
+                    relativeSubdir = subdir,
+                    treeUri = treeUri,
+                    control = control
+                )
+                resultSize = remuxed.length()
+                // 混流成功后再删除完整源文件
+                MediaStorePublisher.delete(appContext, sourceUri)
+            } finally {
+                runCatching { remuxed.delete() }
+            }
+        }
 
         updateItem(itemId) {
             it.copy(
                 state = TransferItemState.COMPLETED,
-                downloadedBytes = publishedSize,
-                totalBytes = if (it.totalBytes <= 0) publishedSize else it.totalBytes,
+                downloadedBytes = resultSize,
+                totalBytes = if (it.totalBytes <= 0) resultSize else it.totalBytes,
                 speedBytesPerSec = 0,
                 phase = DownloadPhase.DOWNLOADING,
                 error = "",
-                partContentUri = null
+                partContentUri = null,
+                fileName = finalName
             )
         }
         clearPersisted(itemId)

@@ -6,7 +6,12 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
 object EmbyImages {
-    fun primaryCoverUrl(item: BaseItemDto, maxHeight: Int = 240): String? {
+    fun primaryCoverUrl(
+        item: BaseItemDto,
+        maxHeight: Int = 240,
+        maxWidth: Int? = null,
+        quality: Int = 70
+    ): String? {
         if (!AppSession.isLoggedIn) return null
         val (itemId, tag) = resolveImageTarget(item) ?: return null
         val base = AppSession.serverUrl.trimEnd('/')
@@ -16,9 +21,14 @@ object EmbyImages {
             .append("/Items/")
             .append(itemId)
             .append("/Images/Primary?maxHeight=")
-            .append(maxHeight)
-            .append("&quality=80&api_key=")
+            .append(maxHeight.coerceIn(48, 1080))
+            .append("&quality=")
+            .append(quality.coerceIn(40, 95))
+            .append("&api_key=")
             .append(token)
+        if (maxWidth != null && maxWidth > 0) {
+            builder.append("&maxWidth=").append(maxWidth.coerceIn(48, 1080))
+        }
         if (!tag.isNullOrBlank()) {
             builder.append("&tag=").append(URLEncoder.encode(tag, StandardCharsets.UTF_8))
         }

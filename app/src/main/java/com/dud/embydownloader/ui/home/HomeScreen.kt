@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -49,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
@@ -58,12 +60,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.dud.embydownloader.EmbyDownloaderApp
 import com.dud.embydownloader.data.AppSession
 import com.dud.embydownloader.emby.EmbyImages
 import com.dud.embydownloader.emby.model.BaseItemDto
 import com.dud.embydownloader.emby.model.SearchMediaType
 import com.dud.embydownloader.ui.components.AppCard
+import com.dud.embydownloader.ui.components.EmbyThumbImage
 import com.dud.embydownloader.ui.components.EmptyState
 import com.dud.embydownloader.util.UiAvatars
 
@@ -80,8 +84,17 @@ fun HomeScreen(
     val interruptPrompt by transferRepository.interruptPrompt.collectAsStateWithLifecycle()
     val keyboardController = LocalSoftwareKeyboardController.current
     val focusManager = LocalFocusManager.current
+    val context = LocalContext.current
     val userName = AppSession.user?.Name?.takeIf { it.isNotBlank() } ?: "用户"
     val avatarUrl = remember(userName) { UiAvatars.url(userName) }
+    val avatarRequest = remember(avatarUrl) {
+        ImageRequest.Builder(context)
+            .data(avatarUrl)
+            .size(96)
+            .crossfade(false)
+            .build()
+    }
+    val gridState = rememberLazyGridState()
 
     LaunchedEffect(Unit) {
         transferRepository.checkInterruptedDownloads()
@@ -118,7 +131,7 @@ fun HomeScreen(
                 title = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         AsyncImage(
-                            model = avatarUrl,
+                            model = avatarRequest,
                             contentDescription = "用户头像",
                             modifier = Modifier
                                 .size(36.dp)
@@ -240,13 +253,21 @@ fun HomeScreen(
                 else -> {
                     LazyVerticalGrid(
                         columns = GridCells.Adaptive(minSize = 110.dp),
+                        state = gridState,
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        items(state.items, key = { it.Id ?: it.hashCode() }) { item ->
-                            MediaGridItem(item = item, onClick = { onOpenItem(item) })
+                        items(
+                            items = state.items,
+                            key = { it.Id ?: it.hashCode().toString() },
+                            contentType = { "media" }
+                        ) { item ->
+                            MediaGridItem(
+                                item = item,
+                                onClick = { onOpenItem(item) }
+                            )
                         }
                     }
                 }
@@ -256,7 +277,14 @@ fun HomeScreen(
 }
 
 @Composable
-private fun MediaGridItem(item: BaseItemDto, onClick: () -> Unit) {
+private fun MediaGridItem(
+    item: BaseItemDto,
+    onClick: () -> Unit
+) {
+    // 约一列宽 ~110–160dp，封面按 2:3；服务端拉 240p 足够
+    val coverUrl = remember(item.Id, item.ImageTags, item.SeriesId, item.AlbumId) {
+        EmbyImages.primaryCoverUrl(item, maxHeight = 240, maxWidth = 160, quality = 65)
+    }
     AppCard(
         modifier = Modifier.fillMaxWidth(),
         onClick = onClick
@@ -268,11 +296,12 @@ private fun MediaGridItem(item: BaseItemDto, onClick: () -> Unit) {
                     .aspectRatio(2f / 3f)
                     .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
             ) {
-                AsyncImage(
-                    model = EmbyImages.primaryCoverUrl(item, maxHeight = 480),
+                EmbyThumbImage(
+                    url = coverUrl,
                     contentDescription = item.Name,
                     modifier = Modifier.fillMaxSize(),
-                    contentScale = ContentScale.Crop
+                    decodeWidth = 160.dp,
+                    decodeHeight = 240.dp
                 )
                 Surface(
                     modifier = Modifier

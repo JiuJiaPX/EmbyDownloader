@@ -221,10 +221,12 @@ private fun TransferRow(
 }
 
 private fun stateLabel(item: TransferItem): String {
-    if (item.phase == DownloadPhase.SAVING_TO_DESTINATION &&
-        item.state == TransferItemState.RUNNING
-    ) {
-        return "保存中"
+    if (item.state == TransferItemState.RUNNING) {
+        when (item.phase) {
+            DownloadPhase.SAVING_TO_DESTINATION -> return "保存中"
+            DownloadPhase.REMUXING -> return "混流中"
+            DownloadPhase.DOWNLOADING -> Unit
+        }
     }
     return when (item.state) {
         TransferItemState.QUEUED -> "排队"

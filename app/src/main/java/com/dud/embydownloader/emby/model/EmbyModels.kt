@@ -69,6 +69,15 @@ data class BaseItemDto(
         else -> false
     }
 
+    /** 跳转参数用精简副本，避免把 MediaSources 等大对象塞进导航栈。 */
+    fun forNavigation(): BaseItemDto = copy(
+        Overview = null,
+        Path = null,
+        MediaSources = null,
+        CanDownload = null,
+        RunTimeTicks = null
+    )
+
     private fun typeLabel(type: String): String = when (type) {
         "Movie" -> "电影"
         "Episode" -> "单集"
@@ -146,8 +155,8 @@ data class PlaybackInfoResponse(
 )
 
 /**
- * Emby remux 下载所选轨道（服务端 copy，输出单一容器）。
- * API 每次仅支持一路音频 + 一路字幕。
+ * 本地下载后按所选轨道混流（输出格式由设置决定：mkv / mp4）。
+ * Emby 绝对流 Index 对应 ffmpeg `-map 0:N`。
  */
 data class StreamTrackSelection(
     val mediaSourceId: String,
@@ -197,6 +206,7 @@ data class SeasonOption(
 
 enum class DownloadPhase {
     DOWNLOADING,
+    REMUXING,
     SAVING_TO_DESTINATION
 }
 

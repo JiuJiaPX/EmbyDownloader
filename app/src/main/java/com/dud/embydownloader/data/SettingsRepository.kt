@@ -28,6 +28,19 @@ enum class ThemeMode {
     }
 }
 
+/** 选择轨道下载完成后的本地混流输出格式 */
+enum class RemuxOutputFormat(val container: String, val label: String, val hint: String) {
+    MKV("mkv", "MKV（推荐）", "更易完整保留软字幕"),
+    MP4("mp4", "MP4（可能丢失字幕）", "兼容性更好，部分字幕可能无法嵌入");
+
+    companion object {
+        fun fromStorage(value: String?): RemuxOutputFormat =
+            entries.firstOrNull {
+                it.name.equals(value, true) || it.container.equals(value, true)
+            } ?: MKV
+    }
+}
+
 data class SavedAccount(
     val serverUrl: String,
     val username: String,
@@ -63,6 +76,7 @@ class SettingsRepository(private val context: Context) {
     private val themeModeKey = stringPreferencesKey("theme_mode")
     private val accountsKey = stringPreferencesKey("saved_accounts")
     private val trackSelectDownloadKey = booleanPreferencesKey("track_select_download")
+    private val remuxOutputFormatKey = stringPreferencesKey("remux_output_format")
     private val downloadTreeUriKey = stringPreferencesKey("download_tree_uri")
 
     val themeMode: Flow<ThemeMode> = context.dataStore.data.map { prefs ->
@@ -82,6 +96,11 @@ class SettingsRepository(private val context: Context) {
     /** 下载 MKV 时是否弹出轨道选择（关闭则整文件下载） */
     val trackSelectDownloadEnabled: Flow<Boolean> = context.dataStore.data.map { prefs ->
         prefs[trackSelectDownloadKey] ?: true
+    }
+
+    /** 本地混流输出格式（mkv / mp4） */
+    val remuxOutputFormat: Flow<RemuxOutputFormat> = context.dataStore.data.map { prefs ->
+        RemuxOutputFormat.fromStorage(prefs[remuxOutputFormatKey])
     }
 
     /** SAF 目录树 URI；null 表示使用默认 Download/EmbyDownload */
@@ -114,6 +133,15 @@ class SettingsRepository(private val context: Context) {
             prefs[trackSelectDownloadKey] = enabled
         }
     }
+
+    suspend fun setRemuxOutputFormat(format: RemuxOutputFormat) {
+        context.dataStore.edit { prefs ->
+            prefs[remuxOutputFormatKey] = format.name
+        }
+    }
+
+    suspend fun currentRemuxOutputFormat(): RemuxOutputFormat =
+        remuxOutputFormat.first()
 
     suspend fun setDownloadTreeUri(uri: String?) {
         context.dataStore.edit { prefs ->

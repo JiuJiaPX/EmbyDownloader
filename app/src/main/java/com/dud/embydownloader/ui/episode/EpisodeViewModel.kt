@@ -172,6 +172,14 @@ class EpisodeViewModel(
     }
 
     fun confirmTrackSelection(selection: StreamTrackSelection, applyToRemaining: Boolean) {
+        viewModelScope.launch {
+            val format = settingsRepository.currentRemuxOutputFormat().container
+            val normalized = selection.copy(outputContainer = format)
+            confirmTrackSelectionInternal(normalized, applyToRemaining)
+        }
+    }
+
+    private fun confirmTrackSelectionInternal(selection: StreamTrackSelection, applyToRemaining: Boolean) {
         val current = pendingMkvItems.firstOrNull() ?: return
         val currentId = current.Id ?: return
         pendingSelections[currentId] = selection
@@ -316,7 +324,7 @@ class EpisodeViewModel(
         return result
     }
 
-    private fun buildPickerState(item: BaseItemDto, remaining: Int): TrackPickerState {
+    private suspend fun buildPickerState(item: BaseItemDto, remaining: Int): TrackPickerState {
         val client = AppSession.createClient()
         val itemId = item.Id ?: throw IllegalStateException("缺少 ID")
         val playback = client.getPlaybackInfo(itemId)
@@ -327,10 +335,15 @@ class EpisodeViewModel(
         val streams = source.MediaStreams.orEmpty()
         val video = streams.filter { it.Type.equals("Video", true) && it.Index != null }
         val audio = streams.filter { it.Type.equals("Audio", true) && it.Index != null }
-        val subtitle = streams.filter { it.Type.equals("Subtitle", true) && it.Index != null }
+        val subtitle = streams.filter {
+            it.Type.equals("Subtitle", true) &&
+                it.Index != null &&
+                it.IsExternal != true // 外挂字幕不在容器内，无法从本文件混入
+        }
         if (video.isEmpty() || audio.isEmpty()) {
             throw IllegalStateException("未找到可用的视频轨或音频轨")
         }
+        val format = settingsRepository.currentRemuxOutputFormat()
         return TrackPickerState(
             itemTitle = item.displayTitle(),
             mediaSourceId = source.Id ?: throw IllegalStateException("媒体源缺少 ID"),
@@ -338,6 +351,7 @@ class EpisodeViewModel(
             videoTracks = video,
             audioTracks = audio,
             subtitleTracks = subtitle,
+            outputContainer = format.container,
             remainingCount = remaining,
             loading = false
         )
@@ -372,7 +386,7 @@ class EpisodeViewModel(
             null
         } else {
             pickByPreference(
-                streams.filter { it.Type.equals("Subtitle", true) },
+                streams.filter { it.Type.equals("Subtitle", true) && it.IsExternal != true },
                 preferredIndex = template.subtitleStreamIndex,
                 preferredLang = referenceSubLang
             )?.Index

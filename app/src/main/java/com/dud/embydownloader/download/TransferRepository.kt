@@ -9,6 +9,7 @@ import com.dud.embydownloader.data.InterruptedDownloadRecord
 import com.dud.embydownloader.data.InterruptedDownloadStore
 import com.dud.embydownloader.data.SettingsRepository
 import com.dud.embydownloader.emby.EmbyApiException
+import com.dud.embydownloader.emby.EmbyRateLimitedException
 import com.dud.embydownloader.emby.model.BaseItemDto
 import com.dud.embydownloader.emby.model.DownloadPhase
 import com.dud.embydownloader.emby.model.StreamTrackSelection
@@ -17,6 +18,7 @@ import com.google.gson.Gson
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -25,7 +27,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 data class InterruptedDownloadPrompt(
     val records: List<InterruptedDownloadRecord>
@@ -47,10 +52,16 @@ class TransferRepository(
     private val settingsRepository: SettingsRepository
 ) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    /** 网络下载专用线程池；池大小按初始上限，实际并发由 [maxConcurrent] 控制。 */
+    private val downloadDispatcher = Executors.newFixedThreadPool(DEFAULT_MAX_CONCURRENT) { r ->
+        Thread(r, "emby-dl").apply { isDaemon = true }
+    }.asCoroutineDispatcher()
     private val scheduleMutex = Mutex()
     private val controls = ConcurrentHashMap<String, DownloadControl>()
     private val workerFlags = ConcurrentHashMap<String, Boolean>()
     private val lastPersistAtMs = ConcurrentHashMap<String, Long>()
+    /** 服务端若返回 429，会降为 1，避免第二路反复重试失败。 */
+    private val maxConcurrent = AtomicInteger(DEFAULT_MAX_CONCURRENT)
     private val gson = Gson()
 
     private val _items = MutableStateFlow<List<TransferItem>>(emptyList())
@@ -260,17 +271,28 @@ class TransferRepository(
     private suspend fun kickScheduler() {
         scheduleMutex.withLock {
             val snapshot = _items.value
-            val runningCount = snapshot.count {
-                it.state == TransferItemState.RUNNING || workerFlags[it.id] == true
+            // 混流不占下载槽，避免「一个在混流时另一个只能排队」
+            val usedSlots = snapshot.count { item ->
+                workerFlags[item.id] == true && item.phase != DownloadPhase.REMUXING
             }
-            var slots = (MAX_CONCURRENT - runningCount).coerceAtLeast(0)
-            if (slots <= 0) return
+            val limit = maxConcurrent.get().coerceAtLeast(1)
+            var slots = (limit - usedSlots).coerceAtLeast(0)
+            if (slots <= 0) return@withLock
+            val launched = mutableListOf<String>()
             for (item in snapshot) {
                 if (slots <= 0) break
                 if (item.state != TransferItemState.QUEUED) continue
                 if (workerFlags[item.id] == true) continue
                 launchItem(item.id)
+                launched += item.fileName
                 slots--
+            }
+            if (launched.isNotEmpty()) {
+                AppLog.append(
+                    appContext,
+                    "SCHEDULE",
+                    "start ${launched.size} task(s) usedWas=$usedSlots max=$limit names=$launched"
+                )
             }
         }
         refreshSummary()
@@ -323,6 +345,10 @@ class TransferRepository(
                     updateItem(itemId) {
                         it.copy(state = TransferItemState.CANCELLED, speedBytesPerSec = 0)
                     }
+                    return@launch
+                }
+                if (ex is EmbyRateLimitedException) {
+                    handleRateLimited(itemId, ex)
                     return@launch
                 }
                 if (control.isCancelled) {
@@ -378,6 +404,44 @@ class TransferRepository(
         }
     }
 
+    /** 429：若另有任务在下，降为单路并把本任务重新入队；单独仍 429 则按失败处理。 */
+    private fun handleRateLimited(itemId: String, ex: EmbyRateLimitedException) {
+        syncDownloadedFromPart(itemId)
+        val othersDownloading = _items.value.any { other ->
+            other.id != itemId &&
+                workerFlags[other.id] == true &&
+                other.phase != DownloadPhase.REMUXING
+        }
+        if (othersDownloading || maxConcurrent.get() > 1) {
+            maxConcurrent.set(1)
+            AppLog.append(
+                appContext,
+                "RATE_LIMIT",
+                "HTTP 429 → maxConcurrent=1, requeue itemId=$itemId others=$othersDownloading"
+            )
+            updateItem(itemId) {
+                it.copy(
+                    state = TransferItemState.QUEUED,
+                    phase = DownloadPhase.DOWNLOADING,
+                    speedBytesPerSec = 0,
+                    error = "服务器限制同时下载，已改为逐个排队…"
+                )
+            }
+            persistItem(itemId, force = true)
+            return
+        }
+        AppLog.append(appContext, "TRANSFER_FAIL", "rate limited alone itemId=$itemId", ex)
+        updateItem(itemId) {
+            it.copy(
+                state = TransferItemState.FAILED,
+                phase = DownloadPhase.DOWNLOADING,
+                speedBytesPerSec = 0,
+                error = ex.message ?: "服务器限流（HTTP 429）"
+            )
+        }
+        persistItem(itemId, force = true)
+    }
+
     private suspend fun downloadWithRetry(itemId: String) {
         var attempt = 0
         var lastError: Exception? = null
@@ -392,15 +456,24 @@ class TransferRepository(
                 throw ex
             } catch (ex: DownloadPausedException) {
                 throw ex
+            } catch (ex: EmbyRateLimitedException) {
+                throw ex
             } catch (ex: Exception) {
                 lastError = ex
                 attempt++
                 if (attempt > MAX_AUTO_RETRIES || control.isCancelled || control.isPaused) break
+                // 续传前同步 .part 已写入长度，避免并发超时后用旧进度开 Range
+                syncDownloadedFromPart(itemId)
                 updateItem(itemId) {
-                    it.copy(error = "连接中断，正在重试（$attempt/$MAX_AUTO_RETRIES）…")
+                    it.copy(
+                        speedBytesPerSec = 0,
+                        error = "连接中断，正在重试（$attempt/$MAX_AUTO_RETRIES）…"
+                    )
                 }
                 persistItem(itemId, force = true)
-                delay((1_000L * attempt).coerceAtMost(8_000L))
+                delay((1_500L * attempt).coerceAtMost(12_000L))
+                if (control.isCancelled) throw DownloadCancelledException()
+                if (control.isPaused) throw DownloadPausedException()
                 updateItem(itemId) { it.copy(error = "") }
             }
         }
@@ -483,17 +556,19 @@ class TransferRepository(
             persistItem(itemId, force = false)
         }
 
-        val publishedSize = client.downloadItem(
-            item = item.embyItem,
-            existingBytes = existing,
-            openOutput = { append ->
-                MediaStorePublisher.openOutputStream(appContext, partUri, append)
-            },
-            control = control,
-            onProgress = { downloaded, total ->
-                emit(downloaded, total, DownloadPhase.DOWNLOADING)
-            }
-        )
+        val publishedSize = withContext(downloadDispatcher) {
+            client.downloadItem(
+                item = item.embyItem,
+                existingBytes = existing,
+                openOutput = { append ->
+                    MediaStorePublisher.openOutputStream(appContext, partUri, append)
+                },
+                control = control,
+                onProgress = { downloaded, total ->
+                    emit(downloaded, total, DownloadPhase.DOWNLOADING)
+                }
+            )
+        }
 
         // 先落成完整源文件名（非 .part）
         updateItem(itemId) { it.copy(phase = DownloadPhase.SAVING_TO_DESTINATION, speedBytesPerSec = 0) }
@@ -509,6 +584,8 @@ class TransferRepository(
                 )
             }
             persistItem(itemId, force = true)
+            // 混流让出下载槽，立刻拉起下一个排队任务
+            kickScheduler()
             val sourceUri = partUri
             val remuxed = LocalRemuxer.remuxSelectedTracks(
                 context = appContext,
@@ -668,7 +745,7 @@ class TransferRepository(
     }
 
     companion object {
-        private const val MAX_CONCURRENT = 2
+        private const val DEFAULT_MAX_CONCURRENT = 2
         private const val MAX_AUTO_RETRIES = 5
         private const val PERSIST_THROTTLE_MS = 2_000L
     }

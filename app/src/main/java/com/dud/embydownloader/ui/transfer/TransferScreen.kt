@@ -139,14 +139,17 @@ private fun TransferRow(
                     tone = stateTone(item.state)
                 )
             }
-            if (item.error.isNotBlank() &&
-                item.state != TransferItemState.RUNNING &&
-                item.state != TransferItemState.QUEUED
-            ) {
+            if (item.error.isNotBlank()) {
                 Text(
                     text = item.error,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error
+                    color = if (item.state == TransferItemState.RUNNING ||
+                        item.state == TransferItemState.QUEUED
+                    ) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        MaterialTheme.colorScheme.error
+                    }
                 )
             }
             if (item.state == TransferItemState.RUNNING ||

@@ -11,8 +11,11 @@ import com.dud.embydownloader.emby.model.SearchMediaType
 import com.dud.embydownloader.emby.model.StreamTrackSelection
 import com.dud.embydownloader.emby.model.isMkvContainer
 import com.google.gson.Gson
+import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
@@ -225,19 +228,18 @@ class EmbyClient(
             requestBuilder.header("Range", "bytes=$startBytes-")
         }
 
-        val downloadClient = httpClient.newBuilder()
-            .connectTimeout(30, TimeUnit.SECONDS)
-            .readTimeout(45, TimeUnit.SECONDS)
-            .writeTimeout(45, TimeUnit.SECONDS)
-            .callTimeout(0, TimeUnit.MILLISECONDS)
-            .build()
-
-        val call = downloadClient.newCall(requestBuilder.build())
+        // 读超时按相邻两次读间隔计时；并发时过短会误杀慢速流并反复重连失败。
+        val call = downloadHttpClient.newCall(requestBuilder.build())
         control?.attachCall(call)
         try {
             return call.execute().use { response ->
                 val status = response.code
                 if (!response.isSuccessful) {
+                    if (status == 429) {
+                        throw EmbyRateLimitedException(
+                            "服务器限制同时下载数量（HTTP 429）"
+                        )
+                    }
                     throw EmbyApiException("下载失败（HTTP $status）")
                 }
 
@@ -370,6 +372,26 @@ class EmbyClient(
             .writeTimeout(120, TimeUnit.SECONDS)
             .build()
 
+        /**
+         * 独立下载客户端：自有连接池/调度器，强制 HTTP/1.1，避免与 API/图片请求抢连接，
+         * 也避免 HTTP/2 多路复用下一路堵死另一路。
+         */
+        private val downloadHttpClient: OkHttpClient = OkHttpClient.Builder()
+            .dispatcher(
+                Dispatcher().apply {
+                    maxRequests = 8
+                    maxRequestsPerHost = 4
+                }
+            )
+            .connectionPool(ConnectionPool(4, 5, TimeUnit.MINUTES))
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.MINUTES)
+            .writeTimeout(10, TimeUnit.MINUTES)
+            .callTimeout(0, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(true)
+            .build()
+
         fun normalizeBaseUrl(url: String): String {
             var normalized = url.trim().removeSuffix("/")
             if (!normalized.startsWith("http://") && !normalized.startsWith("https://")) {
@@ -386,4 +408,7 @@ class EmbyClient(
     }
 }
 
-class EmbyApiException(message: String) : RuntimeException(message)
+open class EmbyApiException(message: String) : RuntimeException(message)
+
+/** 服务器/反代拒绝并发下载（常见于 nginx limit_conn）。 */
+class EmbyRateLimitedException(message: String) : EmbyApiException(message)
